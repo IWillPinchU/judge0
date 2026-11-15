@@ -3,11 +3,7 @@ class IsolateJob < ApplicationJob
 
   queue_as ENV["JUDGE0_VERSION"].to_sym
 
-  STDIN_FILE_NAME = "stdin.txt"
-  STDOUT_FILE_NAME = "stdout.txt"
-  STDERR_FILE_NAME = "stderr.txt"
-  METADATA_FILE_NAME = "metadata.txt"
-  ADDITIONAL_FILES_ARCHIVE_FILE_NAME = "additional_files.zip"
+  include SandboxExecutable
 
   attr_reader :submission, :cgroups,
               :box_id, :workdir, :boxdir, :tmpdir,
@@ -27,8 +23,7 @@ class IsolateJob < ApplicationJob
         cleanup
         return
       end
-      run
-      verify
+      verify(run)
 
       time << submission.time
       memory << submission.memory
@@ -54,7 +49,7 @@ class IsolateJob < ApplicationJob
   def initialize_workdir
     @box_id = submission.id%2147483647
     @cgroups = (!submission.enable_per_process_and_thread_time_limit || !submission.enable_per_process_and_thread_memory_limit) ? "--cg" : ""
-    @workdir = `isolate #{cgroups} -b #{box_id} --init`.chomp
+    initialize_sandbox
     @boxdir = workdir + "/box"
     @tmpdir = workdir + "/tmp"
     @source_file = boxdir + "/" + submission.language.source_file.to_s
@@ -72,10 +67,6 @@ class IsolateJob < ApplicationJob
     File.open(stdin_file, "wb") { |f| f.write(submission.stdin) }
 
     extract_archive
-  end
-
-  def initialize_file(file)
-    `sudo touch #{file} && sudo chown $(whoami): #{file}`
   end
 
   def extract_archive
@@ -175,9 +166,7 @@ class IsolateJob < ApplicationJob
 
     files_to_remove = [compile_output_file]
     files_to_remove << compile_script unless submission.is_project
-    files_to_remove.each do |f|
-      `sudo rm -rf #{f}`
-    end
+    FileUtils.rm_rf(files_to_remove)
 
     return :success if process_status.success?
 
@@ -244,11 +233,13 @@ class IsolateJob < ApplicationJob
     puts
 
     `#{command}`
+    run_status = $?
 
-    `sudo rm #{run_script}` unless submission.is_project
+    FileUtils.rm_f(run_script) unless submission.is_project
+    run_status
   end
 
-  def verify
+  def verify(run_status)
     submission.finished_at = DateTime.now
 
     metadata = get_metadata
@@ -267,7 +258,7 @@ class IsolateJob < ApplicationJob
     submission.exit_code = metadata[:exitcode].try(:to_i) || 0
     submission.exit_signal = metadata[:exitsig].try(:to_i)
     submission.message = metadata[:message]
-    submission.status = determine_status(metadata[:status], submission.exit_signal)
+    submission.status = determine_status(run_status, metadata)
 
     # After adding support for compiler_options and command_line_arguments
     # status "Exec Format Error" will no longer occur because compile and run
@@ -286,25 +277,6 @@ class IsolateJob < ApplicationJob
        )
        submission.status = Status.exeerr
     end
-  end
-
-  def cleanup(raise_exception = true)
-    fix_permissions
-    `sudo rm -rf #{boxdir}/* #{tmpdir}/*`
-    [stdin_file, stdout_file, stderr_file, metadata_file].each do |f|
-      `sudo rm -rf #{f}`
-    end
-    `isolate #{cgroups} -b #{box_id} --cleanup`
-    raise "Cleanup of sandbox #{box_id} failed." if raise_exception && Dir.exists?(workdir)
-  end
-
-  def reset_metadata_file
-    `sudo rm -rf #{metadata_file}`
-    initialize_file(metadata_file)
-  end
-
-  def fix_permissions
-    `sudo chown -R $(whoami): #{boxdir}`
   end
 
   def call_callback
@@ -334,35 +306,5 @@ class IsolateJob < ApplicationJob
       end
     end
   rescue Exception => e
-  end
-
-  def get_metadata
-    metadata = File.read(metadata_file).split("\n").collect do |e|
-      { e.split(":").first.to_sym => e.split(":")[1..-1].join(":") }
-    end.reduce({}, :merge)
-    return metadata
-  end
-
-  def determine_status(status, exit_signal)
-    if status == "TO"
-      return Status.tle
-    elsif status == "SG"
-      return Status.find_runtime_error_by_status_code(exit_signal)
-    elsif status == "RE"
-      return Status.nzec
-    elsif status == "XX"
-      return Status.boxerr
-    elsif submission.expected_output.nil? || strip(submission.expected_output) == strip(submission.stdout)
-      return Status.ac
-    else
-      return Status.wa
-    end
-  end
-
-  def strip(text)
-    return nil unless text
-    text.split("\n").collect(&:rstrip).join("\n").rstrip
-  rescue ArgumentError
-    return text
   end
 end

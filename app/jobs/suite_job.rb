@@ -3,11 +3,7 @@ class SuiteJob < ApplicationJob
 
   queue_as ENV["JUDGE0_VERSION"].to_sym
 
-  STDIN_FILE_NAME = "stdin.txt"
-  STDOUT_FILE_NAME = "stdout.txt"
-  STDERR_FILE_NAME = "stderr.txt"
-  METADATA_FILE_NAME = "metadata.txt"
-  ADDITIONAL_FILES_ARCHIVE_FILE_NAME = "additional_files.zip"
+  include SandboxExecutable
 
   attr_reader :suite, :cgroups,
               :box_id, :workdir, :boxdir, :tmpdir,
@@ -38,7 +34,7 @@ class SuiteJob < ApplicationJob
   def initialize_workdir
     @box_id = suite.id % 2147483647
     @cgroups = (!suite.enable_per_process_and_thread_time_limit || !suite.enable_per_process_and_thread_memory_limit) ? "--cg" : ""
-    @workdir = `isolate #{cgroups} -b #{box_id} --init`.chomp
+    initialize_sandbox
     @boxdir = workdir + "/box"
     @tmpdir = workdir + "/tmp"
     @source_file = boxdir + "/" + suite.language.source_file.to_s
@@ -55,10 +51,6 @@ class SuiteJob < ApplicationJob
     File.open(source_file, "wb") { |f| f.write(suite.source_code) } unless suite.is_project
 
     extract_archive
-  end
-
-  def initialize_file(file)
-    `sudo touch #{file} && sudo chown $(whoami): #{file}`
   end
 
   def extract_archive
@@ -139,9 +131,7 @@ class SuiteJob < ApplicationJob
     reset_metadata_file
 
     files_to_remove = [compile_output_file, compile_script]
-    files_to_remove.each do |f|
-      `sudo rm -rf #{f}`
-    end
+    FileUtils.rm_rf(files_to_remove)
 
     if process_status.success?
       suite.update(status: Status.process)
@@ -183,7 +173,7 @@ class SuiteJob < ApplicationJob
     command_line_arguments = suite.command_line_arguments.to_s.strip.encode("UTF-8", invalid: :replace).gsub(/[$&;<>|`]/, "")
     File.open(run_script, "w") { |f| f.write("#{suite.language.run_cmd} #{command_line_arguments}") }
 
-    `sudo chmod -R 555 #{boxdir}`
+    FileUtils.chmod_R(0555, boxdir) rescue nil
 
     command = "isolate #{cgroups} \
     -s \
@@ -211,7 +201,7 @@ class SuiteJob < ApplicationJob
     suite.suite_test_cases.order(:id).each do |test_case|
       test_case.update(started_at: DateTime.now)
 
-      `sudo rm -rf #{tmpdir}/*` if Dir.exist?(tmpdir)
+      FileUtils.rm_rf(Dir.glob("#{tmpdir}/*")) if Dir.exist?(tmpdir)
 
       File.open(stdin_file, "wb") { |f| f.write(test_case.stdin) }
       initialize_file(stdout_file)
@@ -219,6 +209,7 @@ class SuiteJob < ApplicationJob
       reset_metadata_file
 
       `#{command}`
+      run_status = $?
 
       test_case.finished_at = DateTime.now
       metadata = get_metadata
@@ -241,7 +232,7 @@ class SuiteJob < ApplicationJob
       test_case.exit_code = metadata[:exitcode].try(:to_i) || 0
       test_case.exit_signal = metadata[:exitsig].try(:to_i)
       test_case.message = metadata[:message]
-      test_case.status = determine_status(metadata[:status], test_case.exit_signal, test_case.expected_output, test_case.stdout)
+      test_case.status = determine_status(run_status, metadata, test_case.expected_output, test_case.stdout)
 
       if test_case.status == Status.boxerr &&
          (
@@ -272,8 +263,8 @@ class SuiteJob < ApplicationJob
       })
     end
 
-    `sudo chmod -R 777 #{boxdir} 2>/dev/null`
-    `sudo rm -f #{run_script}`
+    FileUtils.chmod_R(0777, boxdir) rescue nil
+    FileUtils.rm_f(run_script)
 
     first_non_ac = suite.suite_test_cases.where.not(status_id: Status.ac.id).first
     suite.status = first_non_ac ? first_non_ac.status : Status.ac
@@ -289,35 +280,16 @@ class SuiteJob < ApplicationJob
     })
   end
 
-  def cleanup(raise_exception = true)
-    return unless boxdir && workdir && Dir.exist?(workdir)
-
-    fix_permissions
-    `sudo chmod -R 777 #{boxdir} #{tmpdir} 2>/dev/null`
-    `sudo rm -rf #{boxdir}/* #{tmpdir}/*`
-    [stdin_file, stdout_file, stderr_file, metadata_file].compact.each do |f|
-      `sudo rm -rf #{f}`
-    end
-    `isolate #{cgroups} -b #{box_id} --cleanup` if box_id
-    raise "Cleanup of sandbox #{box_id} failed." if raise_exception && Dir.exist?(workdir)
-  end
-
-  def reset_metadata_file
-    `sudo rm -rf #{metadata_file}`
-    initialize_file(metadata_file)
-  end
-
-  def fix_permissions
-    `sudo chown -R $(whoami): #{boxdir}`
-  end
-
   def reset_cgroup
     return unless cgroups.present? && box_id
-    cg_root = (File.read("/run/isolate/cgroup").strip rescue "/sys/fs/cgroup/isolate.slice")
-    box_cg = "#{cg_root}/box-#{box_id}"
+    @cg_root ||= (File.read("/run/isolate/cgroup").strip rescue "/sys/fs/cgroup/isolate.slice")
+    box_cg = "#{@cg_root}/box-#{box_id}"
     if Dir.exist?(box_cg)
-      `rmdir #{box_cg} 2>/dev/null && mkdir #{box_cg} 2>/dev/null`
+      Dir.rmdir(box_cg)
+      Dir.mkdir(box_cg)
     end
+  rescue SystemCallError
+    nil
   end
 
   def send_webhook(payload)
@@ -339,37 +311,4 @@ class SuiteJob < ApplicationJob
     end
   rescue Exception => e
   end
-
-  def get_metadata
-    metadata = File.read(metadata_file).split("\n").collect do |e|
-      { e.split(":").first.to_sym => e.split(":")[1..-1].join(":") }
-    end.reduce({}, :merge)
-    metadata || {}
-  rescue Exception
-    {}
-  end
-
-  def determine_status(status, exit_signal, expected_output, stdout)
-    if status == "TO"
-      Status.tle
-    elsif status == "SG"
-      Status.find_runtime_error_by_status_code(exit_signal)
-    elsif status == "RE"
-      Status.nzec
-    elsif status == "XX"
-      Status.boxerr
-    elsif expected_output.nil? || strip(expected_output) == strip(stdout)
-      Status.ac
-    else
-      Status.wa
-    end
-  end
-
-  def strip(text)
-    return nil unless text
-    text.split("\n").collect(&:rstrip).join("\n").rstrip
-  rescue ArgumentError
-    text
-  end
 end
-

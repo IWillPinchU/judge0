@@ -35,7 +35,6 @@ module SuiteRunner
   end
 
   def self.perform_later(suite)
-    suite.update(status: Status.queue, queued_at: DateTime.now, queue_host: ENV["HOSTNAME"])
     SuiteJob.perform_later(suite.id)
   end
 end
