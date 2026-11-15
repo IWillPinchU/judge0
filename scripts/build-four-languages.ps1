@@ -10,7 +10,9 @@ Write-Host "==========================================================" -Foregro
 Write-Host " Starting Judge0 4-Languages Stack (Server, Worker, DB, Redis)" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-docker compose -f judge0/docker-compose.four-languages.yml up -d --build
+docker build --target production --build-arg COMPILER_IMAGE=judge0-compilers-four:latest -t iwillpinchu/judge0-four:v2-cgroup judge0/
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+docker compose -f judge0/docker-compose.four-languages.yml up -d
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==========================================================" -ForegroundColor Green
