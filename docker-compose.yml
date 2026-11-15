@@ -7,23 +7,33 @@ x-logging:
 
 services:
   server:
-    image: judge0/judge0:latest
+    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-c4c5608}"
     volumes:
       - ./judge0.conf:/judge0.conf:ro
     ports:
       - "2358:2358"
     privileged: true
+    environment:
+      - JUDGE0_LEAN_MODE=true
     <<: *default-logging
     restart: always
+    depends_on:
+      - db
+      - redis
 
   worker:
-    image: judge0/judge0:latest
+    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-c4c5608}"
     command: ["./scripts/workers"]
     volumes:
       - ./judge0.conf:/judge0.conf:ro
     privileged: true
+    environment:
+      - JUDGE0_LEAN_MODE=true
     <<: *default-logging
     restart: always
+    depends_on:
+      - db
+      - redis
 
   db:
     image: postgres:16.2
