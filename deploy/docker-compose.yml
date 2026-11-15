@@ -7,7 +7,7 @@ x-logging:
 
 services:
   server:
-    image: iwillpinchu/judge0-four:master-87597c4
+    image: iwillpinchu/judge0-four:master-eab6a61-pinned
     user: root
     volumes:
       - ./judge0.conf:/judge0.conf:ro
@@ -23,7 +23,7 @@ services:
       - redis
 
   worker:
-    image: iwillpinchu/judge0-four:master-87597c4
+    image: iwillpinchu/judge0-four:master-eab6a61-pinned
     user: root
     command: ["./scripts/workers"]
     volumes:

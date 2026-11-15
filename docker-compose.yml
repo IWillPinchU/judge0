@@ -7,7 +7,7 @@ x-logging:
 
 services:
   server:
-    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-87597c4}"
+    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-eab6a61-pinned}"
     volumes:
       - ./judge0.conf:/judge0.conf:ro
     ports:
@@ -22,7 +22,7 @@ services:
       - redis
 
   worker:
-    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-87597c4}"
+    image: "${JUDGE0_IMAGE:-iwillpinchu/judge0-four:master-eab6a61-pinned}"
     command: ["./scripts/workers"]
     volumes:
       - ./judge0.conf:/judge0.conf:ro

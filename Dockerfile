@@ -1,4 +1,4 @@
-ARG COMPILER_IMAGE=iwillpinchu/judge0-compilers-four:v2-cgroup
+ARG COMPILER_IMAGE=iwillpinchu/judge0-compilers-four:v2-cgroup@sha256:e947ebde942b3c5d0bf9db16dab9111fafecc597a8ed58df15f062345c561c18
 FROM ${COMPILER_IMAGE} AS base
 
 ENV JUDGE0_HOMEPAGE="https://github.com/IWillPinchU/judge0"
